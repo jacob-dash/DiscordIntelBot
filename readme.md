@@ -89,7 +89,7 @@ IntelBot has no commands. It just listens.
 You need Python 3.8 or newer.
 
 ```bash
-git clone https://github.com/ru-dash/IntelBot.git
+git clone https://github.com/jacob-dash/DiscordIntelBot.git
 cd IntelBot
 python -m venv venv
 
@@ -139,5 +139,5 @@ Each bot runs on its own, so you can run one or both, each in its own terminal. 
 
 ## Notes
 
-- Earlier versions of this README listed a few features that are **not** in the current code: alerts for accounts younger than 90 days, and Mumble certificate hash flagging (that lives in [Mumble-Relay](https://github.com/ru-dash/Mumble-Relay)).
+- Earlier versions of this README listed a few features that are **not** in the current code: alerts for accounts younger than 90 days, and Mumble certificate hash flagging (that lives in [Mumble-Relay](https://github.com/jacob-dash/Mumble-Relay)).
 - Bot tokens are kept in the source files. Never commit a real token. If one leaks, reset it in the Developer Portal right away.
