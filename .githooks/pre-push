@@ -1,0 +1,14 @@
+#!/bin/sh
+# Checks before a push: syntax and the unit tests (no network).
+# Enabled with: git config privacy-guard.localhooks .githooks (the global privacy guard runs it after itself).
+# SPHERE_CHECKS=off skips them.
+if [ "${SPHERE_CHECKS:-on}" = "off" ]; then
+  echo "pre-push checks skipped (SPHERE_CHECKS=off)"
+  exit 0
+fi
+set -e
+cd "$(git rev-parse --show-toplevel)"
+for f in cibot.mjs src/*.mjs; do node --check "$f"; done
+echo "pre-push: node --test"
+node --test >/dev/null
+echo "pre-push: checks passed"
