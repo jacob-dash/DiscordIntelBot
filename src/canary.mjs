@@ -39,11 +39,12 @@ function png(width, height, [r, g, b]) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 const IMAGE = png(96, 54, [0x2a, 0x29, 0x26]);
+const DOT = png(32, 32, [0xd9, 0x77, 0x57]);
 
 // Who is asking. `discord` = a message with this URL was posted; `view` = somebody's Discord app showed the image.
 export function classify(kind, headers) {
   const ua = String(headers['user-agent'] || '');
-  if (/Discordbot/i.test(ua)) return kind === 'm' && !headers.accept ? 'view' : 'discord';
+  if (/Discordbot/i.test(ua)) return kind !== 'v' && !headers.accept ? 'view' : 'discord';
   const named = [
     [/TelegramBot/i, 'Telegram'], [/Slackbot|Slack-ImgProxy/i, 'Slack'], [/WhatsApp/i, 'WhatsApp'], [/facebookexternalhit|Facebot/i, 'Facebook'],
     [/Twitterbot/i, 'Twitter'], [/SkypeUriPreview/i, 'Skype'], [/Mastodon|Akkoma|Pleroma|Misskey/i, 'Fediverse'], [/Synapse|Matrix/i, 'Matrix'],
@@ -101,7 +102,7 @@ export class Canary {
   onHit(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
   parse(path) {
-    const m = /^\/([vm])\/([A-Za-z0-9]{11})([A-Za-z0-9]{6})$/.exec(path);
+    const m = /^\/([vmr])\/([A-Za-z0-9]{11})([A-Za-z0-9]{6})$/.exec(path);
     if (!m || this.sign(m[1], m[2]) !== m[3]) return null;
     const c = this.get(m[2]);
     return c && c.k === m[1] ? { kind: m[1], id: m[2], c } : null;
@@ -132,6 +133,10 @@ export class Canary {
     const nth = hit.c.hits.filter((h) => h.c === cls).length;
     for (const fn of this.listeners) { try { fn(hit.id, hit.c, rec, nth); } catch (e) { this.log('canary listener: ' + e.message); } }
 
+    if (hit.kind === 'r') { // a receipt: always answered, so the picture shows and every fetch is seen
+      res.writeHead(200, { 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'content-type': 'image/png', 'content-length': DOT.length });
+      return res.end(req.method === 'HEAD' ? undefined : DOT);
+    }
     if (cls === 'discord' && this.held < MAX_HELD) {
       // Never answered: Discord gives up, keeps nothing, and asks again for every later post.
       this.held++;

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { P, ALL, basePerms, channelPerms, viewers, withOverwrites } from '../src/perms.mjs';
 import { Canary, classify } from '../src/canary.mjs';
 import { Store } from '../src/store.mjs';
-import { refCode, markBits, watermark, readMarks, plain, trace } from '../src/gate.mjs';
+import { refCode, markBits, watermark, readMarks, plain, trace, groups, personal, readWording } from '../src/gate.mjs';
 import { Ledger, SIGN } from '../src/ledger.mjs';
 import { Rest } from '../src/discord.mjs';
 import { span, sourceText, snowflakeMs } from '../src/cards.mjs';
@@ -143,4 +143,32 @@ test('small helpers', () => {
   assert.equal(sourceText({ join_source_type: 5, source_invite_code: 'abc', inviter_id: '7' }), 'Invite `abc` made by <@7>');
   assert.equal(sourceText(null), null);
   assert.equal(new Date(snowflakeMs('175928847299117063')).toISOString().slice(0, 10), '2016-04-30');
+});
+
+test('wording marks survive a relay that cleans spacing, punctuation and invisible characters', () => {
+  const secret = 'test-secret';
+  const text = 'Fleet {forms|goes up|undocks} at {19:00|1900} in the staging system, {bring|pack} two spare hulls, {logi first|logi up front}, {the|our} titan {bridges|jumps us} at {once|the first ping}. {Do not|Don\'t} repost.';
+  assert.equal(groups(text).length, 8);
+  const gates = { g1: { text, presses: {} }, other: { text: 'Nothing {here|there} to see about fleets today.', presses: { 1000: [1] } } };
+  const users = Array.from({ length: 40 }, (_, i) => String(1000 + i));
+  for (const u of users) gates.g1.presses[u] = [1];
+  // What a careful relay does to a copy before passing it on.
+  const cleaned = (s) => s.replace(/ +/g, ' ').replace(/'/g, '\u2019').toUpperCase();
+  const copies = users.map((u) => personal(secret, 'g1', u, text));
+  assert.ok(new Set(copies.map(cleaned)).size >= 30, 'copies still differ after cleaning');
+  assert.ok(!copies[0].includes('{') && !copies[0].includes('|'));
+  for (const i of [0, 7, 39]) {
+    const who = trace(secret, gates, `quoted on the other side: ${cleaned(copies[i])}`);
+    assert.ok(who.some((w) => w.user === users[i] && w.gate === 'g1' && w.by.startsWith('wording (8 of 8')), `traced ${users[i]}`);
+    assert.ok(who.length <= 3 && who.every((w) => w.gate === 'g1'), 'and hardly anyone else');
+    // An untouched copy is matched by spacing first, and listed once.
+    const exact = trace(secret, gates, copies[i]).filter((w) => w.user === users[i]);
+    assert.equal(exact.length, 1);
+    assert.match(exact[0].by, /^spacing/);
+  }
+  // Half a sentence still narrows it; unrelated text matches nobody.
+  const part = trace(secret, gates, cleaned(copies[7]).split(',')[0] + ', bring whatever');
+  assert.ok(part.some((w) => w.user === users[7]) && part.length < users.length);
+  assert.equal(readWording(text, 'our fleet forms once the pizza is here'), null);
+  assert.deepEqual(trace(secret, gates, 'our fleet forms once the pizza is here, bring snacks for the whole team'), []);
 });
