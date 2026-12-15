@@ -1,9 +1,9 @@
 # CI Bot
 
-> **Status: not supported and not really maintained.** This bot combines several older tools I wrote for
-> gaming communities into one. I no longer play the games they were built for, so it gets no new features and
-> issues may go unanswered. Every part was audited and still worked as of late 2026 (December 2026). Use it as
-> is, and fork it if you want to take it further.
+> [!WARNING]
+> **Not supported and not really maintained.** This bot combines several older tools into one. I no longer play
+> the games they were built for, so it gets no new features and issues may go unanswered. Every part was audited
+> and still worked as of December 2026. Use it as is, and fork it if you want to take it further.
 
 A Discord bot for counter-intelligence: it finds out whether a channel is being relayed to another server, which
 account is doing it, and it keeps a record of who joins and leaves.
