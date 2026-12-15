@@ -35,10 +35,32 @@ export const COMMAND = {
       channel('channel', 'Channel (default: this one)'),
       { type: 4, name: 'days', description: 'Look back this many days (default 30)', min_value: 1, max_value: 365 },
     ]),
+    sub('sessions', 'Accounts that stay online for hours without ever going idle: held by a program', [
+      { type: 4, name: 'hours', description: 'Shortest streak to list (default 6)', min_value: 1, max_value: 720 },
+      channel('channel', 'Only members who can read this channel'),
+    ]),
+    sub('census', 'Which quiet accounts have a person behind them: a private thread each, counting who opens it', [
+      { type: 5, name: 'send', description: 'Send a new census now (without this: the result of the last one)' },
+      channel('channel', 'Ask the accounts that can read this channel (default: this one)'),
+      { type: 8, name: 'role', description: 'Only accounts with this role' },
+      { type: 6, name: 'user', description: 'Ask this one account only' },
+      { type: 5, name: 'close', description: 'Delete the threads of the last census (the result is kept)' },
+      { type: 5, name: 'everyone', description: 'Also ask accounts that do show signs of life' },
+      { type: 4, name: 'days', description: 'Quiet means no sign of life in this many days (default 30)', min_value: 1, max_value: 365 },
+    ]),
+    sub('verify', 'Members sign in with Discord: shows the servers they are in and accounts sharing a browser', [
+      { type: 8, name: 'role', description: 'The role a verified member gets' },
+      channel('channel', 'Post the Verify button in this channel'),
+      { type: 3, name: 'watch', description: 'Server ids to report when a member is in one of them (empty text clears)', max_length: 1000 },
+    ]),
+    sub('overlap', 'Which verified members are also in another server', [
+      { type: 3, name: 'server', description: 'A server id or part of its name (default: every server two or more members share)', max_length: 100 },
+    ]),
     sub('gate', 'Post a click-to-view message: every reader is logged and gets a marked copy', [
-      { type: 3, name: 'text', description: 'The text readers get after pressing View', required: true, max_length: 1800 },
+      { type: 3, name: 'text', description: 'The text readers get after pressing View. {one|other} gives each reader one of the choices', required: true, max_length: 1800 },
       channel('channel', 'Channel (default: this one)'),
       { type: 3, name: 'title', description: 'The line everyone sees above the button', max_length: 300 },
+      { type: 5, name: 'link', description: 'End each copy with a link made for that reader: reported when it turns up anywhere else' },
     ]),
     sub('gates', 'Who pressed View on recent click-to-view messages, and how often'),
     sub('trace', 'Whose copy is this leaked text?', [{ type: 3, name: 'found', description: 'The reference code, or the leaked text exactly as copied', required: true, max_length: 2000 }]),

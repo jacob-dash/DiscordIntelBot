@@ -5,12 +5,15 @@ import crypto from 'node:crypto';
 import { Rest, Gateway, INTENT, sleep } from './src/discord.mjs';
 import { Canary } from './src/canary.mjs';
 import { Store } from './src/store.mjs';
+import { Sessions, PLATFORMS } from './src/presence.mjs';
+import { Verify } from './src/verify.mjs';
+import { summary, firstView } from './src/census.mjs';
 import { hunt, HuntStopped } from './src/hunt.mjs';
 import { P, channelPerms, viewers, withOverwrites } from './src/perms.mjs';
 import { COMMAND, optionsOf } from './src/commands.mjs';
 import { stamp, span, displayName, memberCard, snowflakeMs } from './src/cards.mjs';
 import { Ledger, SIGN } from './src/ledger.mjs';
-import { refCode, markBits, watermark, plain, trace } from './src/gate.mjs';
+import { refCode, personal, groups, plain, trace } from './src/gate.mjs';
 
 const env = process.env;
 const TOKEN = env.CIBOT_TOKEN;
@@ -117,7 +120,9 @@ function probeText(channel, r) {
 
 // A canary fetched outside a running probe: somebody (or something) posted it again later, or took it elsewhere.
 function onCanaryHit(id, c, rec, nth) {
+  if (c.k === 'r') return onReceipt(id, c, rec);
   if (rec.c === 'view' || rec.c === 'browser') return;
+  if (c.u) return onReaderLinkHit(id, c, rec);
   if (rec.c === 'discord' && (nth < 2 || active.has(id))) return;
   const key = id + rec.c;
   if (Date.now() - (alerted.get(key) || 0) < 600000) return;
@@ -129,6 +134,39 @@ function onCanaryHit(id, c, rec, nth) {
   const text = rec.c === 'discord'
     ? `**Canary posted again.** ${where} was posted again somewhere on Discord (post ${nth}, ${span(rec.t - c.at)} after mine). Somebody or something copied that message out of the channel.`
     : `**Canary left Discord.** ${where} was fetched by ${rec.c === 'Script' ? 'a script or bot' : rec.c}${rec.cc ? ` from ${rec.cc}` : ''} (address ${rec.ip || 'unknown'}, agent \`${(rec.ua || 'none').replace(/`/g, "'")}\`).`;
+  report(guild, text).catch((e) => log('alert: ' + e.message));
+}
+// The link in one reader's copy of a click-to-view message. The copy is shown with link previews off, so Discord
+// does not fetch the link for the reader: a fetch by Discord means that copy was posted somewhere, even seconds
+// later, and a fetch by another service means it left Discord.
+// A read receipt (src/census.mjs): the footer picture of one message, fetched the first time an app drew it.
+function onReceipt(id, c, rec) {
+  if (rec.c === 'discord') return;
+  if (rec.c !== 'view') return onReaderLinkHit(id, c, rec); // fetched straight from here, not through Discord
+  if (!firstView(c, rec)) return;
+  const guild = gw.guilds.get(c.g);
+  if (guild && guild.members.has(c.u)) ledger.note(guild.id, c.u, SIGN.seen);
+  if (c.why === 'press') {
+    const gate = d0.gates[c.gate];
+    if (gate) (gate.shown ||= {})[c.u] = (gate.shown[c.u] || 0) + 1;
+  } else if (c.why === 'census') {
+    const t = ((settings(c.g).census || {}).t || {})[c.u];
+    if (t && t.r === id) t.seen = rec.t;
+  }
+  store.save();
+}
+
+function onReaderLinkHit(id, c, rec) {
+  const key = id + rec.c;
+  if (Date.now() - (alerted.get(key) || 0) < 600000) return;
+  alerted.set(key, Date.now());
+  const guild = gw.guilds.get(c.g);
+  if (!guild) return;
+  const m = guild.members.get(c.u);
+  const whose = `<@${c.u}> (${m ? displayName(m) : c.u})`;
+  const text = rec.c === 'discord'
+    ? `**A reader's copy was posted again.** ${c.k === 'r' ? 'A picture' : 'The link'} in ${whose}'s copy of the click-to-view message in <#${c.c}> was posted somewhere on Discord ${span(rec.t - c.at)} after they read it. Only that account was ever shown this link.`
+    : `**A reader's copy left Discord.** ${c.k === 'r' ? 'A picture' : 'The link'} in ${whose}'s copy of the click-to-view message in <#${c.c}> was fetched by ${rec.c === 'Script' ? 'a script or bot' : rec.c}${rec.cc ? ` from ${rec.cc}` : ''} (address ${rec.ip || 'unknown'}, agent \`${(rec.ua || 'none').replace(/`/g, "'")}\`). Only that account was ever shown this link.`;
   report(guild, text).catch((e) => log('alert: ' + e.message));
 }
 if (canary) canary.onHit(onCanaryHit);
@@ -358,26 +396,20 @@ async function onLeave(d) {
 }
 
 // ---------------------------------------------------------------------------------------------- presence watch
-// Two tells of an account that is being run by a program, both visible to a bot:
-//   - a desktop or web session that stays "online" for many hours and never once goes idle (the real apps go
-//     idle after a few minutes without input);
-//   - a web session active while the same account's desktop app sits idle (a second session left open).
+// The one thing a silent relay cannot avoid showing: its session. See src/presence.mjs.
 
-const presence = new Map(); // user id -> { desktop: {s, since}, web: {...}, mobile: {...}, flagged: {} }
+const sessions = new Sessions(d0.sessions);
 const listed = new Map(); // server id -> user ids in the member list Discord is sending right now
 
-// The member list after a (re)connect names everyone who is online. Whoever it leaves out went offline while
-// the bot was not looking, and must not keep an old "online since".
 function presenceSynced(gid) {
   const guild = gw.guilds.get(gid);
   const seen = listed.get(gid) || new Set();
   listed.delete(gid);
   if (!guild) return;
-  for (const [uid, p] of presence) {
-    if (seen.has(uid) || !guild.members.has(uid)) continue;
-    for (const platform of ['desktop', 'web', 'mobile']) if (p[platform] && p[platform].s !== 'offline') p[platform] = { s: 'offline', since: Date.now() };
-    p.flagged = {};
-  }
+  // Whoever the list leaves out went offline while the bot was not looking.
+  const present = new Set(seen);
+  for (const uid of sessions.users.keys()) if (!guild.members.has(uid)) present.add(uid);
+  sessions.missing(present);
 }
 
 function onPresence(d) {
@@ -385,38 +417,107 @@ function onPresence(d) {
   const m = guild && guild.members.get(d.user.id);
   if (d.chunk) { if (!listed.has(d.guild_id)) listed.set(d.guild_id, new Set()); listed.get(d.guild_id).add(d.user.id); }
   if (!m || m.bot) return;
-  const now = Date.now();
-  const p = presence.get(d.user.id) || { flagged: {} };
-  presence.set(d.user.id, p);
-  const cs = d.client_status || {};
-  for (const platform of ['desktop', 'web', 'mobile']) {
-    const s = cs[platform] || 'offline';
-    if (!p[platform] || p[platform].s !== s) {
-      if (!d.chunk && p[platform] && p[platform].s === 'online' && s === 'idle') ledger.note(guild.id, m.id, SIGN.idle);
-      p[platform] = { s, since: now };
-      delete p.flagged[platform];
-    }
-  }
-  if (!d.chunk && p.web.s === 'online' && p.desktop.s === 'idle' && now - (p.flagged.split || 0) > 86400000) {
-    p.flagged.split = now;
-    report(guild, `**Two sessions.** <@${m.id}> (${displayName(m)}) is active on the web app while their desktop app is idle: a second session is open on that account.`).catch(() => {});
-  }
+  const saw = sessions.see(m.id, d.client_status, Date.now(), Boolean(d.chunk));
+  if (saw.idle) ledger.note(guild.id, m.id, SIGN.idle);
+  if (saw.split) report(guild, `**Two sessions.** <@${m.id}> (${displayName(m)}) is active on the web app while their desktop app is idle: a second session is open on that account.`).catch(() => {});
+}
+
+function sessionLine(guild, row) {
+  const m = guild.members.get(row.uid);
+  const life = ledger.get(guild.id, row.uid);
+  return `<@${row.uid}> ${displayName(m)}: ${row.platform}, ${row.running ? `online for ${span(row.ms)} and counting` : `was online for ${span(row.ms)}`}`
+    + (row.blips ? `, ${row.blips} reconnect(s) of a few seconds` : '')
+    + (life ? '' : ', no other sign of life');
 }
 
 function presenceTick() {
-  const now = Date.now();
-  for (const [uid, p] of presence) {
-    for (const platform of ['desktop', 'web']) {
-      const s = p[platform];
-      if (!s || s.s !== 'online' || now - s.since < ALWAYS_ON_MS || p.flagged[platform]) continue;
-      p.flagged[platform] = now;
-      for (const guild of gw.guilds.values()) {
-        const m = guild.members.get(uid);
-        if (!m || !allowed(guild.id)) continue;
-        report(guild, `**Never idle.** <@${uid}> (${displayName(m)}) has been online on ${platform} for ${span(now - s.since)} without going idle once. Discord's own apps go idle after a few minutes without input; a program holding the session does not.`).catch(() => {});
-      }
+  for (const row of sessions.due(ALWAYS_ON_MS)) {
+    for (const guild of gw.guilds.values()) {
+      const m = guild.members.get(row.uid);
+      if (!m || !allowed(guild.id)) continue;
+      report(guild, `**Never idle.** <@${row.uid}> (${displayName(m)}) has been online on ${row.platform} for ${span(row.ms)} without going idle once${row.blips ? `, with ${row.blips} reconnect(s) of a few seconds` : ''}. Discord's own apps go idle after a few minutes without input and go offline when closed; a program holding the session does neither, whatever status the owner picked.`).catch(() => {});
     }
   }
+  d0.sessions = sessions.toJSON();
+  store.save();
+}
+
+// ---------------------------------------------------------------------------------------------- census
+// A private thread with a read receipt for each account on the list (src/census.mjs).
+
+const CENSUS_MAX = Number(env.CENSUS_MAX || 200);
+
+async function runCensus(guild) {
+  const census = settings(guild.id).census;
+  for (const [uid, t] of Object.entries(census.t)) {
+    if (settings(guild.id).census !== census || closing) return;
+    if (t.sent || t.err) continue;
+    try {
+      // A private thread, not a direct message: Discord fetches every picture in a direct message itself within a
+      // second (measured), so a receipt there says nothing. In a server it is fetched only when an app draws it.
+      const dm = await rest.call('POST', `/channels/${census.c}/threads`, { name: 'Activity check', type: 12, auto_archive_duration: 1440, invitable: false });
+      t.d = dm.id;
+      await rest.call('PUT', `/channels/${dm.id}/thread-members/${uid}`);
+      const receipt = canary.create('r', { g: guild.id, c: census.c, why: 'census', u: uid });
+      t.r = receipt.id;
+      const msg = await send(dm.id, { content: `<@${uid}>`, allowed_mentions: { users: [uid] }, embeds: [{
+        color: 0x3a3834,
+        description: `**Activity check from ${guild.name.replace(/[*_`~|]/g, '')}.** There is nothing to do: opening this message is enough. It tells the staff that a person uses this account.`,
+        footer: { text: guild.name.slice(0, 100), icon_url: receipt.url },
+      }] });
+      t.sent = Date.now();
+      t.m = msg.id;
+    } catch (e) { t.err = String(e.message).slice(0, 80); }
+    store.save();
+    await sleep(3000);
+  }
+}
+
+async function closeCensus(guild) {
+  const census = settings(guild.id).census;
+  let n = 0;
+  for (const t of Object.values((census && census.t) || {})) {
+    if (!t.d || t.gone) continue;
+    await rest.call('DELETE', `/channels/${t.d}`).catch(() => {});
+    t.gone = true;
+    n++;
+    await sleep(700);
+  }
+  store.save();
+  return n;
+}
+
+// ---------------------------------------------------------------------------------------------- verification
+// A member signs in with Discord on the bot's page (src/verify.mjs). The bot then knows which other servers the
+// account is in and which accounts came from the same browser, gives the role, and reports what stands out.
+
+const verify = canary ? new Verify(store, {
+  base: CANARY_BASE,
+  appId: () => gw.appId,
+  known: (gid) => gw.guilds.has(gid) && allowed(gid) && Boolean(settings(gid).verifyRole),
+  onDone: onVerified,
+}) : null;
+
+const mentionList = (guild, ids) => ids.slice(0, 10).map((id) => { const m = guild.members.get(id); return `<@${id}>${m ? ` (${displayName(m)})` : ' (not in this server)'}`; }).join(', ');
+
+async function onVerified(v) {
+  const guild = gw.guilds.get(v.gid);
+  const m = guild && guild.members.get(v.uid);
+  if (!m) { verify.forget(v.gid, v.uid); return 'This account is not a member of the server. Join first, then verify.'; }
+  ledger.note(guild.id, m.id, SIGN.command);
+  const s = settings(guild.id);
+  let role = '';
+  try {
+    await rest.call('PUT', `/guilds/${guild.id}/members/${m.id}/roles/${s.verifyRole}`, undefined, 'CI Bot: verified');
+  } catch (e) { role = ` I could not give the role (${e.message}): it must be below my own role, and I need Manage Roles.`; }
+  const watched = (s.watch || []).filter((id) => v.rec.guilds[id]).map((id) => `**${v.rec.guilds[id]}** (${id})`);
+  const lines = [];
+  if (watched.length) lines.push(`**In a watched server.** <@${m.id}> (${displayName(m)}) is also a member of ${watched.join(', ')}.`);
+  if (v.sameDevice.length) lines.push(`**Same browser.** <@${m.id}> (${displayName(m)}) verified from the browser that ${mentionList(guild, v.sameDevice)} verified from: one person, several accounts.`);
+  if (v.sameAddress.length) lines.push(`**Same address.** <@${m.id}> (${displayName(m)}) verified from the internet address that ${mentionList(guild, v.sameAddress)} used. One household, one office, or one person.`);
+  if (role) lines.push(`**Verified, role not given.** <@${m.id}>.${role}`);
+  if (lines.length) await report(guild, lines.join('\n')).catch((e) => log('alert: ' + e.message));
+  return role ? 'Verified. The staff has been told to give you access.' : 'Verified. You can close this page and go back to Discord.';
 }
 
 // ---------------------------------------------------------------------------------------------- commands
@@ -466,7 +567,7 @@ function statusText(guild) {
   const l = logChannel(guild);
   lines.push(`Joins and leaves go to ${j ? `<#${j.id}>` : 'nowhere (no #system-messages; use `/ci set`)'}, alerts to ${l ? `<#${l.id}>` : 'nowhere'}.`);
   lines.push(canary ? `Canary address: ${CANARY_BASE}` : 'No canary address (CANARY_BASE is not set): probes and automatic hunts are off.');
-  lines.push(gw.intents & INTENT.PRESENCES ? `Presence watch: on (${presence.size} accounts seen).` : 'Presence watch: off.');
+  lines.push(gw.intents & INTENT.PRESENCES ? `Presence watch: on (${sessions.users.size} accounts seen).` : 'Presence watch: off.');
   const h = hunts.get(guild.id);
   if (h) lines.push(`A hunt is running in <#${h.channel}>.`);
   const sent = Object.entries(s.sentinel || {});
@@ -522,12 +623,87 @@ async function runCommand(guild, sub, opt, hereId) {
       store.save();
       return statusText(guild);
     }
+    case 'census': {
+      if (!canary) return 'The census needs the bot\'s public address (CANARY_BASE).';
+      const s = settings(guild.id);
+      if (opt.close) {
+        if (!s.census) return 'No census to close.';
+        closeCensus(guild).catch((e) => log('census: ' + e.message));
+        return 'Deleting the census threads. The result stays in `/ci census`.';
+      }
+      if (opt.send || opt.user) {
+        if (s.census && Object.values(s.census.t).some((t) => !t.sent && !t.err) && Date.now() - s.census.at < 3600000) return 'A census is still being sent. `/ci census` shows how far it is.';
+        const channel = chan('channel');
+        const { hideable, fixed } = viewers(guild, channel, [gw.user.id]);
+        let people = [...hideable, ...fixed].filter((id) => !guild.members.get(id).bot);
+        if (opt.role) people = people.filter((id) => guild.members.get(id).roles.includes(opt.role));
+        if (opt.user) people = guild.members.has(opt.user) && !guild.members.get(opt.user).bot ? [opt.user] : [];
+        else if (!opt.everyone) people = ledger.quiet(guild.id, people, opt.days || 30).quiet;
+        people = people.slice(0, CENSUS_MAX);
+        if (!people.length) return 'Nobody to ask: every member who can read that channel has shown a sign of life. `everyone:true` asks them all.';
+        if (s.census) await closeCensus(guild);
+        s.census = { at: Date.now(), c: channel.id, t: Object.fromEntries(people.map((id) => [id, { sent: null, err: null, r: null, seen: null }])) };
+        store.save();
+        runCensus(guild).catch((e) => log('census: ' + e.message));
+        return `Opening a private thread with a ping for each of ${people.length} account(s) that can read <#${channel.id}>${opt.everyone || opt.user ? '' : ' and have shown no sign of life'}, one every three seconds. Whoever opens theirs is counted; nobody has to answer. \`/ci census close:true\` deletes the threads.\`/ci census\` shows who opened it.`;
+      }
+      if (!s.census) return 'No census yet. `/ci census send:true` opens a private thread with a ping for every account that can read this channel and never shows a sign of life, and counts who opens it.';
+      const r = summary(s.census);
+      const list = (ids) => ids.slice(0, 30).map((id) => { const m = guild.members.get(id); return m ? `<@${id}> ${displayName(m)}: joined ${m.joined_at ? stamp(Date.parse(m.joined_at), 'R') : 'unknown'}` : `<@${id}> (left)`; }).join('\n') + (ids.length > 30 ? `\nand ${ids.length - 30} more` : '');
+      return [
+        `Census sent ${stamp(s.census.at, 'R')} for <#${s.census.c}>: **${r.opened.length} opened it**, **${r.unopened.length} have not**, ${r.unreachable.length} could not be reached${r.waiting.length ? `, ${r.waiting.length} still to send` : ''}.`,
+        r.unopened.length ? `**Not opened** (no app has displayed the message; after a few days these are accounts nobody looks through):\n${list(r.unopened)}` : '',
+        r.unreachable.length ? `**Could not be asked** (the thread could not be made):\n${list(r.unreachable)}` : '',
+      ].filter(Boolean).join('\n').slice(0, 1990);
+    }
+    case 'verify': {
+      if (!verify) return 'Verification needs the bot\'s public address (CANARY_BASE).';
+      const s = settings(guild.id);
+      if (opt.watch != null) s.watch = String(opt.watch).split(/[^0-9]+/).filter((x) => /^\d{5,20}$/.test(x)).slice(0, 50);
+      if (opt.role) s.verifyRole = opt.role;
+      store.save();
+      const done = Object.keys(verify.data[guild.id] || {}).filter((id) => guild.members.has(id)).length;
+      const people = [...guild.members.values()].filter((m) => !m.bot).length;
+      const lines = [];
+      if (opt.channel && !s.verifyRole) return 'Name the role that verified members get first: `/ci verify role:`.';
+      if (opt.channel) {
+        const channel = chan('channel');
+        await send(channel.id, {
+          content: 'Members of this server verify once with Discord. Staff will see your Discord name and the list of servers your account is in.',
+          components: [{ type: 1, components: [{ type: 2, style: 5, label: 'Verify', url: `${CANARY_BASE}/verify?g=${guild.id}` }] }],
+        });
+        lines.push(`Posted the Verify button in <#${channel.id}>.`);
+      }
+      lines.push(s.verifyRole ? `Verified members get <@&${s.verifyRole}>. ${done} of ${people} members have verified.` : 'Not set up: `/ci verify role:<role> channel:<channel>` posts the button.');
+      lines.push(`Watched servers: ${(s.watch || []).length ? s.watch.join(', ') : 'none (`/ci verify watch:<server ids>` reports any member who is in one of them)'}.`);
+      lines.push(`One-time setup: in the Discord Developer Portal, under OAuth2, add the redirect \`${verify.redirect()}\`.`);
+      return lines.join('\n');
+    }
+    case 'overlap': {
+      if (!verify) return 'Verification needs the bot\'s public address (CANARY_BASE).';
+      const ids = [...guild.members.values()].filter((m) => !m.bot).map((m) => m.id);
+      const done = ids.filter((id) => verify.get(guild.id, id)).length;
+      const rows = verify.overlap(guild.id, ids, opt.server);
+      const head = `${done} of ${ids.length} members have verified.`;
+      if (!rows.length) return `${head} ${opt.server ? `None of them is in a server matching "${opt.server}".` : 'No other server is shared by two or more of them.'}`;
+      return [
+        `${head} ${opt.server ? `In a server matching "${opt.server}":` : 'Other servers that two or more of them are in, most shared first:'}`,
+        ...rows.slice(0, 25).map((g) => `**${g.name.replace(/[*_`|~]/g, '')}** (${g.id}): ${g.members.length <= 12 ? g.members.map((id) => `<@${id}>`).join(' ') : `${g.members.length} members`}`),
+        rows.length > 25 ? `and ${rows.length - 25} more` : '',
+      ].filter(Boolean).join('\n').slice(0, 1990);
+    }
     case 'whois': {
       const m = guild.members.get(opt.user);
       if (!m) return 'That account is not in this server.';
       const card = memberCard(guild, m, { title: 'Member', src: await joinSource(guild.id, m.id), before: null, newDays: NEW_DAYS });
-      const p = presence.get(m.id);
-      if (p) card.fields.push({ name: 'Sessions seen', value: ['desktop', 'web', 'mobile'].map((k) => `${k}: ${p[k].s}${p[k].s === 'offline' ? '' : ` since ${stamp(p[k].since, 'R')}`}`).join('\n') });
+      const p = sessions.get(m.id);
+      if (p) card.fields.push({ name: 'Sessions seen', value: PLATFORMS.map((k) => `${k}: ${p[k].s}${p[k].s === 'offline' ? '' : ` since ${stamp(p[k].s === 'online' ? p[k].on : p[k].since, 'R')}`}`).join('\n') + (p.best ? `\nLongest without going idle: ${span(p.best.ms)} on ${p.best.platform}` : '') });
+      const ver = verify && verify.get(guild.id, m.id);
+      if (ver) {
+        const f = verify.findings(guild.id, m.id);
+        card.fields.push({ name: 'Verified', value: `${stamp(ver.at, 'R')}${ver.cc ? ` from ${ver.cc}` : ''}, in ${Object.keys(ver.guilds).length} servers`
+          + (f.sameDevice.length ? `\nSame browser as ${mentionList(guild, f.sameDevice)}` : '') + (f.sameAddress.length ? `\nSame address as ${mentionList(guild, f.sameAddress)}` : '') });
+      } else if (verify && settings(guild.id).verifyRole) card.fields.push({ name: 'Verified', value: 'No' });
       const life = ledger.get(guild.id, m.id);
       card.fields.push({ name: 'Signs of life', value: life ? `${life.count}, last ${stamp(life.last, 'R')} (${life.kinds.join(', ')})` : `None in the ${span(Date.now() - ledger.guild(guild.id).since)} I have watched` });
       const found = (settings(guild.id).hunts || []).filter((x) => x.id === m.id);
@@ -575,9 +751,23 @@ async function runCommand(guild, sub, opt, hereId) {
         content: opt.title ? plain(opt.title).slice(0, 300) : 'A message for this channel only. Press the button to read it.',
         components: [{ type: 1, components: [{ type: 2, style: 2, label: 'View', custom_id: `ci:gate:${id}` }] }],
       });
-      d0.gates[id] = { g: guild.id, c: channel.id, m: msg.id, at: Date.now(), text, presses: {}, alerted: {} };
+      d0.gates[id] = { g: guild.id, c: channel.id, m: msg.id, at: Date.now(), text, presses: {}, alerted: {}, link: Boolean(opt.link && canary) };
       store.save();
-      return `Posted in <#${channel.id}>. Whoever presses View gets the text marked as their own copy. \`/ci gates\` shows who pressed and how often; \`/ci trace\` says whose copy a leaked text is.`;
+      const n = groups(text).length;
+      return `Posted in <#${channel.id}>. Whoever presses View gets the text marked as their own copy${n ? ` (${n} wording choice(s), spacing and a reference code)` : ' (spacing and a reference code; write `{one|other}` in the text to add wording marks a relay cannot clean out)'}${opt.link ? (canary ? ' Each copy ends with a link of its own: I report it when it is posted or opened anywhere else.' : ' No link added: the canary address is not set.') : ''} \`/ci gates\` shows who pressed and how often; \`/ci trace\` says whose copy a leaked text is.`;
+    }
+    case 'sessions': {
+      if (!(gw.intents & INTENT.PRESENCES)) return 'The presence watch is off: turn on Presence Intent for the bot.';
+      const hours = opt.hours || 6;
+      const channel = opt.channel ? chan('channel') : null;
+      let can = null;
+      if (channel) { const v = viewers(guild, channel, [gw.user.id]); can = new Set([...v.hideable, ...v.fixed]); }
+      const rows = sessions.list(hours * 3600000).filter((r) => { const m = guild.members.get(r.uid); return m && !m.bot && (!can || can.has(r.uid)); });
+      return [
+        `**${rows.length}** account(s)${channel ? ` that can read <#${channel.id}>` : ''} stayed online for ${hours} hours or more without going idle once, in the ${span(Date.now() - sessions.since)} I have watched. A person's app goes idle when they step away; a session that never does is held by a program.`,
+        ...rows.slice(0, 40).map((r) => sessionLine(guild, r)),
+        rows.length > 40 ? `and ${rows.length - 40} more` : '',
+      ].filter(Boolean).join('\n').slice(0, 1990);
     }
     case 'gates': {
       const mine = Object.entries(d0.gates).filter(([, x]) => x.g === guild.id).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
@@ -585,13 +775,14 @@ async function runCommand(guild, sub, opt, hereId) {
       return mine.map(([, x]) => {
         const who = Object.entries(x.presses).sort((a, b) => b[1].length - a[1].length);
         const often = who.filter(([, t]) => t.length > 1).slice(0, 8).map(([uid, t]) => `<@${uid}> ${t.length} times`).join(', ');
-        return `<#${x.c}> ${stamp(x.at, 'R')}: read by ${who.length} account(s)${often ? `; more than once: ${often}` : ''}\n> ${x.text.slice(0, 80)}${x.text.length > 80 ? '...' : ''}`;
+        const dark = Object.keys(x.off || {}).slice(0, 8).map((uid) => `<@${uid}>`).join(', ');
+        return `<#${x.c}> ${stamp(x.at, 'R')}: read by ${who.length} account(s)${often ? `; more than once: ${often}` : ''}${dark ? `; read while shown offline: ${dark}` : ''}${Object.keys(x.blind || {}).length ? `; pressed but never shown on a screen: ${Object.entries(x.blind).slice(0, 8).map(([uid, n]) => `<@${uid}>${n > 1 ? ` ${n} times` : ''}`).join(', ')}` : ''}\n> ${x.text.slice(0, 80)}${x.text.length > 80 ? '...' : ''}`;
       }).join('\n').slice(0, 1990);
     }
     case 'trace': {
       const mine = Object.fromEntries(Object.entries(d0.gates).filter(([, x]) => x.g === guild.id));
       const hits = trace(d0.secret, mine, opt.found);
-      if (!hits.length) return 'No match. Paste the reference code under the text (six characters), or at least the first dozen words of the leaked text exactly as it was copied, spaces included.';
+      if (!hits.length) return 'No match. Paste the reference code under the text (six characters), or the leaked text as it was copied: spacing is read from the first dozen words, wording from anywhere in it.';
       return hits.slice(0, 10).map((x) => `<@${x.user}>: their copy of the message in <#${mine[x.gate].c}> ${stamp(mine[x.gate].at, 'R')} (matched by ${x.by})`).join('\n');
     }
     case 'lookup': return eveLookup(String(opt.character_id));
@@ -628,6 +819,12 @@ async function debugRoute(req, res, path) {
       if (!h || !h.waiting) throw new Error('no check is waiting');
       h.waiting.resolve(Boolean(q.seen));
       out = 'answered';
+    } else if (q.sub === 'draw') { // what an app does when it shows the message: ask Discord's proxy for the footer picture
+      let msg;
+      if (q.gate) msg = await rest.call('GET', `/webhooks/${gw.appId}/${lastPress.get(`${q.gate}:${q.user}`)}/messages/@original`);
+      else { const t = settings(guild.id).census.t[q.user]; msg = await rest.call('GET', `/channels/${t.d}/messages/${t.m}`); }
+      const r = await fetch(msg.embeds[0].footer.proxy_icon_url);
+      out = `proxy answered ${r.status}`;
     } else if (q.sub === 'join' || q.sub === 'leave') { // replays a member's join or leave card
       const m = guild.members.get(q.user);
       if (!m) throw new Error('no such member');
@@ -642,6 +839,34 @@ async function debugRoute(req, res, path) {
 }
 
 // A press on a click-to-view message: show the text, marked as this reader's copy, and keep count.
+// With `link` on, each reader's copy ends with an address made for that reader alone.
+function readerLink(gate, id, uid) {
+  if (!gate.link || !canary) return '';
+  gate.links ||= {};
+  if (!gate.links[uid] || !canary.get(gate.links[uid].id)) gate.links[uid] = canary.create('v', { g: gate.g, c: gate.c, why: 'reader', u: uid, gate: id });
+  // In angle brackets: Discord never previews such a link, so it fetches it only when a copy is posted bare.
+  return `\n<${gate.links[uid].url}>`;
+}
+
+// A person's app draws the answer within a second or two of the press. Nothing drawn after a while means no app
+// was there to draw it: a program pressed. (A person who turned embeds off in their settings looks the same,
+// which is rare and is said in the alert.)
+const SHOWN_WAIT_MS = Number(env.SHOWN_WAIT_SECONDS || 45) * 1000;
+const lastPress = new Map(); // test hook only: the last press's token per gate and account
+
+async function pressNotShown(id, uid, receiptId) {
+  const gate = d0.gates[id];
+  const c = canary.get(receiptId);
+  if (!gate || !c || c.hits.some((h) => h.c === 'view')) return;
+  const n = ((gate.blind ||= {})[uid] = (gate.blind[uid] || 0) + 1);
+  store.save();
+  const guild = gw.guilds.get(gate.g);
+  if (!guild || n !== 1) return;
+  const m = guild.members.get(uid);
+  const life = ledger.get(gate.g, uid);
+  await report(guild, `**Pressed, never shown.** <@${uid}> (${m ? displayName(m) : uid}) pressed View on the click-to-view message in <#${gate.c}>, and no Discord app displayed the answer in the ${span(SHOWN_WAIT_MS)} after. A person's app shows it at once; a program that presses for an account shows nothing. ${life && life.kinds.includes('opened a message in their app') ? 'This account has displayed other messages before, so it may be a person with embeds turned off.' : 'I have never seen this account display a message.'}`);
+}
+
 async function onGatePress(i, id) {
   const gate = d0.gates[id];
   if (!gate) return respond(i, 4, { content: 'This message is no longer available.', flags: 64 });
@@ -649,9 +874,21 @@ async function onGatePress(i, id) {
   const now = Date.now();
   const times = (gate.presses[uid] ||= []);
   times.push(now);
+  // An account that reads while it shows as offline: invisible, or a session that hides itself.
+  const p = sessions.get(uid);
+  if ((gw.intents & INTENT.PRESENCES) && (!p || PLATFORMS.every((k) => !p[k] || p[k].s === 'offline'))) (gate.off ||= {})[uid] = (gate.off[uid] || 0) + 1;
   if (times.length > 100) times.shift();
   store.save();
-  await respond(i, 4, { ...quiet, flags: 64, content: `${watermark(gate.text, markBits(d0.secret, id, uid))}\n-# Ref ${refCode(d0.secret, id, uid)}` });
+  // The reference code sits in an embed footer whose picture is this press's read receipt.
+  const receipt = canary ? canary.create('r', { g: gate.g, c: gate.c, why: 'press', u: uid, gate: id }) : null;
+  const ref = `Ref ${refCode(d0.secret, id, uid)}`;
+  // The reader's own link is in the text in angle brackets (no preview, so Discord does not fetch it for them). A
+  // follow-up message with previews turned off was fetched all the same (measured), which named every reader.
+  await respond(i, 4, { ...quiet, flags: 64, content: personal(d0.secret, id, uid, gate.text) + readerLink(gate, id, uid) + (receipt ? '' : `\n-# ${ref}`), embeds: receipt ? [{ color: 0x3a3834, footer: { text: ref, icon_url: receipt.url } }] : [] });
+  if (receipt) {
+    if (env.CIBOT_DEBUG === '1') lastPress.set(`${id}:${uid}`, i.token);
+    setTimeout(() => pressNotShown(id, uid, receipt.id).catch((e) => log('receipt: ' + e.message)), SHOWN_WAIT_MS).unref();
+  }
   const today = times.filter((t) => now - t < 86400000).length;
   const guild = gw.guilds.get(gate.g);
   if (guild && today >= GATE_REPEATS && today >= (gate.alerted[uid] || 0) * 3) {
@@ -688,7 +925,7 @@ async function onEvent(t, d) {
       break;
     case 'GUILD_READY': if (gw.intents & INTENT.PRESENCES) presenceSynced(d.guild_id); break;
     case 'GUILD_MEMBER_ADD': if (allowed(d.guild_id)) await onJoin(d); break;
-    case 'GUILD_MEMBER_REMOVE': if (allowed(d.guild_id)) { ledger.forget(d.guild_id, d.user.id); await onLeave(d); } break;
+    case 'GUILD_MEMBER_REMOVE': if (allowed(d.guild_id)) { ledger.forget(d.guild_id, d.user.id); if (![...gw.guilds.values()].some((g) => g.id !== d.guild_id && g.members.has(d.user.id))) sessions.forget(d.user.id); await onLeave(d); } break;
     case 'MESSAGE_CREATE': if (d.guild_id && !d.webhook_id && d.author && !d.author.bot) ledger.note(d.guild_id, d.author.id, SIGN.message); break;
     case 'TYPING_START': if (d.guild_id) ledger.note(d.guild_id, d.user_id, SIGN.typing); break;
     case 'MESSAGE_REACTION_ADD': if (d.guild_id) ledger.note(d.guild_id, d.user_id, SIGN.reaction); break;
@@ -706,7 +943,7 @@ async function onEvent(t, d) {
 
 async function main() {
   if (canary) {
-    canary.route = debugRoute;
+    canary.route = async (req, res, path) => (await verify.route(req, res, path)) || debugRoute(req, res, path);
     canary.health = () => ({ discord: gw.session ? 'connected' : 'connecting', servers: gw.guilds.size });
     await canary.listen(PORT, env.BIND || '0.0.0.0');
     log(`canary server on port ${PORT}, public address ${CANARY_BASE}`);
@@ -734,6 +971,7 @@ async function shutdown() {
   for (let n = 0; hunts.size && n < 80; n++) await sleep(100); // let a running round put permissions back
   gw.stop();
   if (canary) canary.close();
+  d0.sessions = sessions.toJSON();
   store.flush();
   process.exit(0);
 }
