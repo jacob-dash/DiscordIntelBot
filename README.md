@@ -2,8 +2,8 @@
 
 > [!WARNING]
 > **Not supported and not really maintained.** This bot combines several older tools into one. I no longer play
-> the games they were built for, consider this project unmaintained. Every part was audited and still works circa late 2026.
-> Use it as is, and fork it if you want to take it further. This repo is mostly historical documentation about finding people leaking your discord server. And not, I will not provide you will support. 
+> the games they were built for, consider this project unmaintained. Support will not be provided. Every part was audited and still works circa late 2026.
+> Use it as is, and fork it if you want to take it further. This repo is mostly historical documentation about finding people leaking your discord server.
 
 A Discord bot for counter-intelligence: it finds out whether a channel is being relayed to another server, which
 account is doing it, and it keeps a record of who joins and leaves.
