@@ -1,7 +1,6 @@
 // Signs of life. A relay that strips links cannot be seen from the outside, but the account running it is
 // usually one nobody uses: it never writes, types, reacts, joins voice, presses anything or goes idle. The bot
-// keeps, per member, when it last saw any of those, so the members who can read a channel and have never shown
-// a sign of life can be listed, and a hunt can start with them.
+// keeps, per member, when it last saw any of those; an alert about an account says when it has never shown one.
 
 export const SIGN = { message: 1, typing: 2, reaction: 4, voice: 8, command: 16, idle: 32, seen: 64 };
 const NAMES = { 1: 'wrote', 2: 'typed', 4: 'reacted', 8: 'voice', 16: 'used a command or button', 32: 'app went idle by itself', 64: 'opened a message in their app' };

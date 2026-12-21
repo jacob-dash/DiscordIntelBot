@@ -1,4 +1,4 @@
-// Text helpers and the member card posted for joins and /ci whois.
+// Text helpers and the member card posted for joins.
 
 export const snowflakeMs = (id) => Number((BigInt(id) >> 22n) + 1420070400000n);
 export const stamp = (ms, style = 'f') => `<t:${Math.floor(ms / 1000)}:${style}>`;
