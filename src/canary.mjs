@@ -75,7 +75,7 @@ export class Canary {
     return crypto.createHmac('sha256', this.secret).update(kind + id).digest('base64url').replace(/[-_]/g, '').slice(0, 6);
   }
 
-  // A new canary. meta: { g: server, c: channel, why: "probe" | "hunt" | "post" | "sentinel" }
+  // A new canary. meta: { g: server, c: channel, why: "probe" | "sentinel" | "reader" | "press" }
   create(kind, meta) {
     const id = crypto.randomBytes(8).toString('base64url').replace(/[-_]/g, 'x');
     this.store.data.canaries[id] = { k: kind, at: Date.now(), hits: [], ...meta };

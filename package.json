@@ -1,7 +1,7 @@
 {
   "name": "cibot",
-  "version": "2.0.0",
-  "description": "Discord counter-intelligence bot: finds relays and leakers with canary links, logs joins",
+  "version": "3.0.0",
+  "description": "Discord counter-intelligence bot: finds relays and leakers by itself with canaries, session watch and click-to-view marks; logs joins",
   "type": "module",
   "private": true,
   "license": "MIT",

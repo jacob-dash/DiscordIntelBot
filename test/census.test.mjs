@@ -1,23 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summary, firstView } from '../src/census.mjs';
+import { firstView } from '../src/census.mjs';
 import { Canary } from '../src/canary.mjs';
-
-test('a census sorts accounts into opened, not opened, unreachable and still to send', () => {
-  const census = { at: 1000, t: {
-    a: { sent: 1100, err: null, r: 'x', seen: 1500 },
-    b: { sent: 1200, err: null, r: 'y', seen: null },
-    c: { sent: null, err: 'Cannot send messages to this user', r: null, seen: null },
-    d: { sent: null, err: null, r: null, seen: null },
-  } };
-  const r = summary(census, 5000);
-  assert.deepEqual(r.opened, ['a']);
-  assert.deepEqual(r.unopened, ['b']);
-  assert.deepEqual(r.unreachable, ['c']);
-  assert.deepEqual(r.waiting, ['d']);
-  assert.equal(r.age, 4000);
-  assert.deepEqual(summary(null).opened, []);
-});
 
 test('only the first draw of a message counts as the receipt', () => {
   const c = { hits: [{ c: 'discord' }, { c: 'view' }] };

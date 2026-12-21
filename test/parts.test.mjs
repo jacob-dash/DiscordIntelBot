@@ -1,7 +1,7 @@
 // Permissions, canary classification and tokens, click-to-view marks, the signs-of-life ledger.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { P, ALL, basePerms, channelPerms, viewers, withOverwrites } from '../src/perms.mjs';
+import { P, ALL, basePerms, channelPerms } from '../src/perms.mjs';
 import { Canary, classify } from '../src/canary.mjs';
 import { Store } from '../src/store.mjs';
 import { refCode, markBits, watermark, readMarks, plain, trace, groups, personal, readWording } from '../src/gate.mjs';
@@ -33,23 +33,6 @@ test('permissions follow Discord: everyone, then roles (allow beats deny), then 
   const sees = (id) => Boolean(channelPerms(g, ch, g.members.get(id)) & P.VIEW);
   assert.deepEqual(['owner', 'adm', 's1', 's2', 'plain', 'guest'].map(sees), [true, true, true, true, false, true]);
   assert.equal(basePerms(g, g.members.get('adm')), ALL);
-  const v = viewers(g, ch, ['bot']);
-  assert.deepEqual(v.fixed.sort(), ['adm', 'owner']);
-  assert.deepEqual(v.hideable.sort(), ['guest', 's1', 's2']);
-});
-
-test('hiding and marking keep every other overwrite as it was', () => {
-  const original = [{ id: 'g', type: 0, allow: '0', deny: VIEW }, { id: 'guest', type: 1, allow: String(P.VIEW | P.SEND), deny: '0' }];
-  const hidden = withOverwrites(original, ['guest', 's1'], 'hide');
-  assert.deepEqual(hidden[0], original[0]);
-  assert.deepEqual(hidden[1], { id: 'guest', type: 1, allow: String(P.SEND), deny: VIEW });
-  assert.deepEqual(hidden[2], { id: 's1', type: 1, allow: '0', deny: VIEW });
-  const g = guildOf();
-  assert.equal(channelPerms(g, { permission_overwrites: hidden }, g.members.get('guest')) & P.VIEW, 0n);
-  const marked = withOverwrites(original, ['guest', 's1'], 'mark');
-  assert.deepEqual(marked[1], original[1]);
-  assert.deepEqual(marked[2], { id: 's1', type: 1, allow: '0', deny: '0' });
-  assert.equal(original.length, 2, 'the saved original is not touched');
 });
 
 test('fetches are told apart: a post, a viewer, another service, a browser', () => {

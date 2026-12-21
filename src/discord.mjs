@@ -2,7 +2,7 @@
 // Keeps what the bot needs in memory: servers, roles, channels and members.
 
 const API = 'https://discord.com/api/v10';
-const UA = 'DiscordBot (https://github.com/jacob-dash/DiscordIntelBot, 2.0)';
+const UA = 'DiscordBot (https://github.com/jacob-dash/DiscordIntelBot, 3.0)';
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const INTENT = { GUILDS: 1 << 0, MEMBERS: 1 << 1, VOICE: 1 << 7, PRESENCES: 1 << 8, MESSAGES: 1 << 9, REACTIONS: 1 << 10, TYPING: 1 << 11 };

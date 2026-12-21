@@ -42,34 +42,3 @@ export function channelPerms(guild, channel, member) {
   if (own) p = (p & ~BigInt(own.deny)) | BigInt(own.allow);
   return p;
 }
-
-// Everyone who can read the channel, split into those a member overwrite can hide it from and those it cannot
-// (the owner and administrators see every channel whatever the overwrites say).
-export function viewers(guild, channel, skip = []) {
-  const hideable = [];
-  const fixed = [];
-  for (const m of guild.members.values()) {
-    if (skip.includes(m.id)) continue;
-    const base = basePerms(guild, m);
-    if (base === ALL) fixed.push(m.id);
-    else if (channelPerms(guild, channel, m) & P.VIEW) hideable.push(m.id);
-  }
-  return { hideable, fixed };
-}
-
-// The channel's overwrites with the channel hidden from `ids` (mode "hide"), or with an empty overwrite added
-// for each of them (mode "mark": changes nobody's access, but a relay that watches for overwrites on its own
-// account sees one).
-export function withOverwrites(original, ids, mode) {
-  const out = original.map((o) => ({ id: o.id, type: Number(o.type), allow: String(o.allow), deny: String(o.deny) }));
-  for (const id of ids) {
-    const have = out.find((o) => o.type === 1 && o.id === id);
-    if (mode === 'hide') {
-      if (have) {
-        have.allow = String(BigInt(have.allow) & ~P.VIEW);
-        have.deny = String(BigInt(have.deny) | P.VIEW);
-      } else out.push({ id, type: 1, allow: '0', deny: String(P.VIEW) });
-    } else if (!have) out.push({ id, type: 1, allow: '0', deny: '0' });
-  }
-  return out;
-}
