@@ -204,7 +204,7 @@ async function sentinelTick() {
       const s = settings(guild.id);
       const synced = syncSentinels(s.sentinel, SENTINELS, (cid) => guild.channels.has(cid));
       if (JSON.stringify(synced) !== JSON.stringify(s.sentinel || {})) { s.sentinel = synced; store.save(); }
-      for (const [cid, x] of Object.entries(s.sentinel)) {
+      for (const [cid, x] of Object.entries(s.sentinel || {})) {
         if (Date.now() < x.next) continue;
         x.next = Date.now() + x.hours * 3600000 * (0.7 + Math.random() * 0.6); // never on the dot
         store.save();
