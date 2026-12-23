@@ -1,0 +1,30 @@
+# The pre-push checks (.githooks/pre-push), run on the owner's second PC by Gitea Actions. The hook stays the source
+# of what is checked; this file only gives it a clean Linux container. Kit and runner: the `ci` repository.
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: sphere-ci
+    timeout-minutes: 15
+    container:
+      image: docker.io/library/node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
+    steps:
+      # Plain git instead of actions/checkout: no third-party action runs with the repository's token.
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}.git
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q .
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 "$REPO" "$SHA"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Pre-push checks
+        run: sh .githooks/pre-push
