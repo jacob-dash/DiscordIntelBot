@@ -19,7 +19,8 @@ jobs:
       - name: Check out
         env:
           TOKEN: ${{ github.token }}
-          REPO: ${{ github.server_url }}/${{ github.repository }}.git
+          # Written out: github.server_url is the address the runner uses, which serves no git.
+          REPO: https://git.spherein.space/${{ github.repository }}.git
           SHA: ${{ github.sha }}
         run: |
           git init -q .
