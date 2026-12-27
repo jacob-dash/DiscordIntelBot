@@ -12,7 +12,7 @@ A *relay* is an account that sits in your server and copies messages from your c
 Most are self-bots: a normal user account driven by a program.
 
 The bot has no commands. Everything below runs by itself and is reported in a channel; what it does where is set
-in its settings (see [Settings](#settings)). One process, plain Node 22, no packages. It uses about 25 MB of
+in its settings (see [Settings](#settings)). One process, plain Node 26, no packages. It uses about 25 MB of
 memory.
 
 ## What it does

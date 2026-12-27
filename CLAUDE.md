@@ -2,7 +2,7 @@
 
 Discord counter-intelligence bot: canary links that show when a channel is being relayed, a session watch,
 click-to-view messages with per-reader marks, a join log. It has **no commands**: everything runs by itself and
-is configured from the environment (README.md, "Settings"). Plain Node 22, no packages, one process. README.md
+is configured from the environment (README.md, "Settings"). Plain Node 26, no packages, one process. README.md
 explains how each part works and what was measured about Discord's link fetching. Where it runs and where its
 token comes from are in the owner's private notes.
 
